@@ -1,0 +1,82 @@
+name: Probar y empaquetar
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar con instalar.sh
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q xvfb xfwm4
+          ./instalar.sh
+          du -sh .venv
+      - name: Pruebas
+        run: |
+          sudo modprobe uinput || true
+          sudo chmod 666 /dev/uinput || true
+          sudo udevadm control --reload-rules || true
+          (sleep 1; while true; do sudo chmod a+r /dev/input/event* 2>/dev/null; sleep 0.2; done) &
+          xvfb-run -a sh -c "xfwm4 & sleep 2; .venv/bin/python -m unittest discover -s tests -v"
+      - name: Abrir la app
+        env:
+          SMOKE_SHOT: linux.png
+        run: |
+          xvfb-run -a -s "-screen 0 1280x1000x24" sh -c "xfwm4 & sleep 2; .venv/bin/python tests/smoke.py ./malambito.sh"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: captura-linux
+          path: linux.png
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pyinstaller
+      - run: python -m unittest discover -s tests -v
+      - run: pyinstaller --noconfirm instalador/malambito.spec
+      - name: Abrir el programa empaquetado
+        run: python tests/smoke.py dist/malambito/malambito.exe
+      - name: Crear el instalador
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          $v = python -c "import malambito; print(malambito.__version__)"
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DVersion=$v instalador\malambito.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-ChildItem dist\*.exe | Select-Object Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: instalador-windows
+          path: dist/*.exe
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: instalador-windows
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git archive --format=tar.gz --prefix=malambitoefectivoflow/ -o "dist/malambitoefectivoflow-${GITHUB_REF_NAME#v}-linux.tar.gz" HEAD
+          gh release create "$GITHUB_REF_NAME" dist/* --title "malambitoefectivoflow ${GITHUB_REF_NAME#v}" --generate-notes

@@ -1,0 +1,10 @@
+.venv*/
+__pycache__/
+build/
+dist/
+# Personal: la configuración vive en la carpeta de datos del usuario
+/config.json
+*.wav
+*.log
+historial.jsonl
+.env
